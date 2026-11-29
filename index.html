@@ -7,7 +7,7 @@
 <style id="printPageSetup"></style>
 <meta name="description" content="MegaDoc is a software for putting all your notes in one document when you are too lazy to manage 15 billion of them." />
 <link rel="icon" type="image/svg+xml" href="assets/megadoc.svg" />
-<link rel="stylesheet" href="css/style.css?v=18" />
+<link rel="stylesheet" href="css/style.css?v=19" />
 <style id="paragraphStyleRules"></style>
 </head>
 <body>
@@ -189,7 +189,10 @@
       <input id="tabSearch" placeholder="Search tabs…" aria-label="Search tabs" />
       <button class="icon-btn sm hidden" id="clearSearch" title="Clear search"><span class="material-symbols-outlined">close</span></button>
     </div>
-    <button class="tabs-search-all" id="searchDocument">Search all tabs…</button>
+    <div class="tabs-quick-actions">
+      <button id="searchDocument">Search all tabs…</button>
+      <button id="recentTabs">Recent tabs…</button>
+    </div>
     <section class="pinned-tabs hidden" id="pinnedTabs" aria-labelledby="pinnedTabsHeading">
       <h2 id="pinnedTabsHeading">Pinned tabs</h2>
       <div id="pinnedTabList"></div>
@@ -275,6 +278,6 @@
 
 <script defer src="vendor/katex/katex.min.js"></script>
 <script defer src="vendor/dompurify/purify.min.js"></script>
-<script type="module" src="js/app.js?v=24"></script>
+<script type="module" src="js/app.js?v=25"></script>
 </body>
 </html>
