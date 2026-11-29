@@ -93,6 +93,7 @@ function pathTo(id) {
   return path;
 }
 function totalTabs() { return Object.keys(state.tabs).length; }
+function tabsInTreeOrder() { return state.roots.flatMap(id => [id, ...descendants(id)]); }
 
 /* ─────────────────────────── Toasts ─────────────────────────── */
 function toast(msg, icon = 'check_circle') {
@@ -196,7 +197,41 @@ function renderTree() {
     }
   }
   $('#statusTabs').textContent = `${totalTabs()} tab${totalTabs() === 1 ? '' : 's'}`;
+  renderPinnedTabs();
   renderCrumbs();
+}
+
+function renderPinnedTabs() {
+  const list = $('#pinnedTabList');
+  list.replaceChildren();
+  const pinned = searchQuery.trim() ? [] : tabsInTreeOrder().filter(id => getTab(id)?.tabPinned === true);
+  $('#pinnedTabs').classList.toggle('hidden', !pinned.length);
+  for (const id of pinned) {
+    const button = document.createElement('button');
+    button.className = 'pinned-tab';
+    button.textContent = getTab(id).title;
+    button.title = pathTo(id).map(tab => tab.title).join(' › ');
+    button.setAttribute('aria-label', button.title);
+    if (id === state.activeTabId) button.setAttribute('aria-current', 'page');
+    button.addEventListener('click', () => {
+      // Open the editor on mobile even if this tab is already active.
+      if (id !== state.activeTabId) selectTab(id);
+      else if (innerWidth <= 900 && $('#tabsPanel').classList.contains('open')) togglePanel();
+      page.focus();
+    });
+    list.append(button);
+  }
+}
+
+function toggleTabPin(id = state.activeTabId) {
+  const tab = getTab(id);
+  if (!tab) { toast('Create a tab first', 'info'); return; }
+  const pinned = tab.tabPinned !== true;
+  if (pinned) tab.tabPinned = true;
+  else delete tab.tabPinned;
+  save();
+  renderPinnedTabs();
+  toast(pinned ? 'Tab pinned' : 'Tab unpinned');
 }
 
 function toggleExpand(id) {
@@ -221,6 +256,7 @@ function selectTab(id, preserveTree = false, keepPanelOpen = false) {
   if ($('#findbar').classList.contains('open')) runFind();
   if (preserveTree) {
     $$('#tabsTree .tab-row').forEach(row => row.classList.toggle('active', row.dataset.id === id));
+    renderPinnedTabs();
     renderCrumbs();
   } else renderTree();
   save();
@@ -352,6 +388,7 @@ function openTabMenu(id, anchor) {
     <button class="mi" data-a="addchild"><span class="material-symbols-outlined">add_circle</span> Add subtab</button>
     <button class="mi" data-a="addroot"><span class="material-symbols-outlined">note_add</span> Add top-level tab</button>
     <button class="mi" data-a="duplicate"><span class="material-symbols-outlined">content_copy</span> Duplicate</button>
+    <button class="mi" data-a="pin">${menuIcon('bookmark_add')} ${t.tabPinned === true ? 'Unpin tab' : 'Pin tab'}</button>
     <div class="mi-sep"></div>
     <button class="mi" data-a="up"><span class="material-symbols-outlined">arrow_upward</span> Move up</button>
     <button class="mi" data-a="down"><span class="material-symbols-outlined">arrow_downward</span> Move down</button>
@@ -371,6 +408,7 @@ function openTabMenu(id, anchor) {
     if (a === 'addchild') addTab(id);
     if (a === 'addroot') addTab(null);
     if (a === 'duplicate') duplicateTab(id);
+    if (a === 'pin') toggleTabPin(id);
     if (a === 'up') moveTabBy(id, -1);
     if (a === 'down') moveTabBy(id, 1);
     if (a === 'expand') { [id, ...descendants(id)].forEach(d => { if (!state.expanded.includes(d)) state.expanded.push(d); }); save(); renderTree(); }
@@ -1442,9 +1480,11 @@ const MENUS = [
     { sep: true },
     { icon: 'select_all', label: 'Select all', shortcut: 'Ctrl+A', fn: () => exec('selectAll') },
     { icon: 'find_replace', label: 'Find in tab', shortcut: 'Ctrl+F', fn: findInTab },
+    { icon: 'search', label: 'Search all tabs…', shortcut: 'Ctrl+Alt+F', fn: searchAllTabs },
   ]},
   { label: 'View', items: [
     { icon: 'view_sidebar', label: 'Toggle tabs panel', fn: () => togglePanel() },
+    { icon: 'bookmark_add', label: 'Pin or unpin current tab', fn: () => toggleTabPin() },
     { icon: 'description', label: 'Page view / pageless…', fn: tabViewModal },
     { icon: 'picture_as_pdf', label: 'Paginated preview', fn: showPaginationPreview },
     { icon: 'zoom_in', label: 'Zoom in', shortcut: 'Ctrl++', fn: () => setZoom(Math.min(200, state.zoom + 25)) },
@@ -2096,42 +2136,68 @@ function findInTab() {
   if (!getTab(state.activeTabId)) { toast('Create a tab first', 'search_off'); return; }
   $('#findbar').classList.add('open'); $('#findInput').focus(); $('#findInput').select(); runFind();
 }
+function literalSearchPattern(query) {
+  return query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function* searchTextGroups(root) {
+  // Search within each text block, including inline formatting, but never across
+  // paragraphs, table cells, or non-editable controls (which could destroy them).
+  const blocks = 'p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th';
+  const excluded = 'script,style,canvas,svg,video,audio,iframe,button,[contenteditable="false"]';
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let node, group;
+  while ((node = walker.nextNode())) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (group && node.matches(`br,img,input,hr,${blocks},${excluded}`)) {
+        yield group;
+        group = null;
+      }
+      continue;
+    }
+    const excludedAncestor = node.parentElement?.closest(excluded);
+    if (!node.length || (excludedAncestor && excludedAncestor !== root)) continue;
+    const block = node.parentElement?.closest(blocks) || root;
+    if (group && block !== group.block) {
+      yield group;
+      group = null;
+    }
+    if (!group) group = {block, text: '', nodes: []};
+    group.nodes.push({node, start: group.text.length});
+    group.text += node.data;
+  }
+  if (group) yield group;
+}
+
+function* searchMatches(root, pattern) {
+  for (const group of searchTextGroups(root)) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(group.text))) {
+      if (!match[0].length) { pattern.lastIndex += pattern.unicode && group.text.codePointAt(pattern.lastIndex) > 0xffff ? 2 : 1; continue; }
+      yield {group, start: match.index, end: pattern.lastIndex};
+    }
+  }
+}
+
+function searchMatchRange({group, start, end}) {
+  const first = group.nodes.find(n => n.start <= start && start < n.start + n.node.length);
+  const last = group.nodes.find(n => n.start < end && end <= n.start + n.node.length);
+  const range = document.createRange();
+  range.setStart(first.node, start - first.start);
+  range.setEnd(last.node, end - last.start);
+  return range;
+}
+
 function findRanges(q) {
   findError = '';
   if (!q) return [];
   let pattern;
   try {
-    const slash = String.fromCharCode(92);
-    const source = $('#findRegex').checked ? q : Array.from(q, c => '.*+?^${}()|[]'.includes(c) || c === slash ? slash + c : c).join('');
-    pattern = new RegExp(source, $('#findCase').checked ? 'gu' : 'giu');
+    pattern = new RegExp($('#findRegex').checked ? q : literalSearchPattern(q), $('#findCase').checked ? 'gu' : 'giu');
   } catch { findError = 'Invalid regular expression'; return []; }
-  // Search within each text block, including inline formatting, but never across
-  // paragraphs, table cells, or non-editable controls (which could destroy them).
-  const walker = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  const groups = []; let node, previous;
-  while ((node = walker.nextNode())) {
-    if (node.nodeType === Node.ELEMENT_NODE) {
-      if (node.matches('br,img,input,hr,canvas,svg,video,audio,iframe,button,[contenteditable="false"]')) previous = null;
-      continue;
-    }
-    const parent = node.parentElement;
-    if (!parent || parent.closest('script,style,[contenteditable="false"],button')) { previous = null; continue; }
-    const block = parent.closest('p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th') || page;
-    if (!previous || previous.block !== block) { previous = {block, text:'', nodes:[]}; groups.push(previous); }
-    previous.nodes.push({node, start:previous.text.length}); previous.text += node.data;
-  }
   const ranges = [];
-  for (const group of groups) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(group.text))) {
-      if (!match[0].length) { pattern.lastIndex += pattern.unicode && group.text.codePointAt(pattern.lastIndex) > 0xffff ? 2 : 1; continue; }
-      const hit = match.index, endOffset = hit + match[0].length;
-      const start = group.nodes.find(n => hit >= n.start && hit < n.start + n.node.length);
-      const end = group.nodes.find(n => endOffset > n.start && endOffset <= n.start + n.node.length);
-      if (start && end) { const range = document.createRange(); range.setStart(start.node, hit - start.start); range.setEnd(end.node, endOffset - end.start); ranges.push(range); }
-    }
-  }
+  for (const match of searchMatches(page, pattern)) ranges.push(searchMatchRange(match));
   return ranges;
 }
 function refreshFindCount() {
@@ -2170,6 +2236,93 @@ function replaceFind(all = false) {
   toast(`${changed} replacement${changed === 1 ? '' : 's'}`, 'find_replace');
 }
 function closeFind() { $('#findbar').classList.remove('open'); }
+
+function* documentSearchResults(pattern) {
+  // Templates keep inactive tab HTML inert while it is searched.
+  const template = document.createElement('template');
+  for (const id of tabsInTreeOrder()) {
+    const tab = getTab(id);
+    if (!tab) continue;
+    pattern.lastIndex = 0;
+    if (pattern.test(tab.title)) yield {id};
+    const active = id === state.activeTabId;
+    if (!active) template.innerHTML = tab.content;
+    let occurrence = 0;
+    for (const {group, start, end} of searchMatches(active ? page : template.content, pattern)) {
+      const before = Math.max(0, start - 36);
+      const after = Math.min(group.text.length, end + 48);
+      const snippet = `${before ? '…' : ''}${esc(group.text.slice(before, start))}<mark>${esc(group.text.slice(start, end))}</mark>${esc(group.text.slice(end, after))}${after < group.text.length ? '…' : ''}`;
+      yield {id, occurrence, snippet};
+      occurrence++;
+    }
+  }
+}
+
+function openDocumentSearchResult({id, occurrence}, query) {
+  closeModal();
+  closeFind();
+  if (id !== state.activeTabId) selectTab(id);
+  else if (innerWidth <= 900 && $('#tabsPanel').classList.contains('open')) togglePanel();
+  page.focus({preventScroll: true});
+  if (occurrence === undefined) return;
+  const pattern = new RegExp(literalSearchPattern(query), 'giu');
+  for (const match of searchMatches(page, pattern)) {
+    if (occurrence-- !== 0) continue;
+    const range = searchMatchRange(match);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const scroll = $('#pageScroll');
+    const matchRect = range.getBoundingClientRect();
+    const viewport = scroll.getBoundingClientRect();
+    if (matchRect.top < viewport.top || matchRect.bottom > viewport.bottom) {
+      scroll.scrollTop += matchRect.top - viewport.top - viewport.height / 2;
+    }
+    if (matchRect.left < viewport.left || matchRect.right > viewport.right) {
+      scroll.scrollLeft += matchRect.left - viewport.left - 16;
+    }
+    break;
+  }
+}
+
+function searchAllTabs() {
+  const trigger = document.activeElement;
+  closeMenus();
+  openModal('Search all tabs', `
+    <div class="field"><label for="documentSearchInput">Search tab titles and text</label>
+      <input type="search" id="documentSearchInput" autocomplete="off" /></div>
+    <p id="documentSearchStatus" role="status"></p>
+    <div id="documentSearchResults"></div>`, '', trigger);
+  const input = $('#documentSearchInput');
+  const status = $('#documentSearchStatus');
+  const results = $('#documentSearchResults');
+  const limit = 100;
+  input.addEventListener('input', () => {
+    results.replaceChildren();
+    const query = input.value.trim();
+    status.textContent = '';
+    if (!query) return;
+    let count = 0;
+    const pattern = new RegExp(literalSearchPattern(query), 'giu');
+    for (const result of documentSearchResults(pattern)) {
+      if (++count > limit) break;
+      const button = document.createElement('button');
+      button.className = 'document-search-result';
+      const path = pathTo(result.id).map(tab => tab.title).join(' › ');
+      button.innerHTML = `<strong>${esc(path)}</strong><span>${result.snippet ?? 'Tab title'}</span>`;
+      button.addEventListener('click', () => openDocumentSearchResult(result, query));
+      results.append(button);
+    }
+    status.textContent = count > limit ? `Showing the first ${limit} matches. Refine your search for more specific results.`
+      : count === 0 ? 'No matches' : `${count} match${count === 1 ? '' : 'es'}`;
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    results.firstElementChild?.click();
+  });
+  input.focus();
+}
 
 
 function exportJSON() {
@@ -2598,17 +2751,26 @@ function resetAll() {
 }
 
 /* ─────────────────────────── Modals ─────────────────────────── */
-function openModal(title, bodyHTML, footHTML = '') {
+let modalReturnFocus = null;
+function openModal(title, bodyHTML, footHTML = '', returnFocus = null) {
   if (googleDocsCleanup) googleDocsCleanup();
+  modalReturnFocus = returnFocus;
   $('#modal').innerHTML = `
-    <div class="modal-head"><span class="modal-title">${esc(title)}</span>
+    <div class="modal-head"><span class="modal-title" id="modalTitle">${esc(title)}</span>
       <button class="icon-btn sm" id="modalClose" aria-label="Close"><span class="material-symbols-outlined">close</span></button></div>
     <div class="modal-body">${bodyHTML}</div>
     ${footHTML ? `<div class="modal-foot">${footHTML}</div>` : ''}`;
   $('#modalBackdrop').classList.remove('hidden');
   $('#modalClose').addEventListener('click', closeModal);
 }
-function closeModal() { if (googleDocsCleanup) googleDocsCleanup(); $('#modalBackdrop').classList.add('hidden'); const frame = $('#googleDocsFrame'); if (frame) { frame.remove(); $('#googleDocsTop')?.removeAttribute('href'); } }
+function closeModal() {
+  if (googleDocsCleanup) googleDocsCleanup();
+  $('#modalBackdrop').classList.add('hidden');
+  const frame = $('#googleDocsFrame');
+  if (frame) { frame.remove(); $('#googleDocsTop')?.removeAttribute('href'); }
+  modalReturnFocus?.focus({preventScroll: true});
+  modalReturnFocus = null;
+}
 $('#modalBackdrop').addEventListener('click', e => { if (e.target.id === 'modalBackdrop') closeModal(); });
 
 function confirmModal(title, bodyHTML, confirmLabel, onConfirm) {
@@ -2690,6 +2852,7 @@ function showShortcuts() {
       <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↑/↓</kbd></td><td>Previous / next heading</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Insert link</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in tab</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd></td><td>Search all tabs</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / Redo</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Search menus &amp; commands</td></tr>
@@ -3511,6 +3674,7 @@ function wireTopbar() {
 
 function wirePanel() {
   $('#addRootTab').addEventListener('click', () => addTab(null));
+  $('#searchDocument').addEventListener('click', searchAllTabs);
   $('#tabSearch').addEventListener('input', e => {
     searchQuery = e.target.value;
     $('#clearSearch').classList.toggle('hidden', !searchQuery);
@@ -3554,6 +3718,15 @@ function wirePanel() {
 function wireKeyboard() {
   document.addEventListener('keydown', e => {
     const mod = e.ctrlKey || e.metaKey;
+    if (e.key === 'Tab' && $('#documentSearchInput') && !$('#modalBackdrop').classList.contains('hidden')) {
+      const first = $('#modalClose');
+      const last = $('#documentSearchResults').lastElementChild || $('#documentSearchInput');
+      if (document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+      return;
+    }
     if (mod && document.activeElement === page && getTab(state.activeTabId) && mode !== 'viewing') {
       if (!e.altKey && !e.shiftKey && (e.key === '.' || e.key === ',')) { e.preventDefault(); exec(e.key === '.' ? 'superscript' : 'subscript'); return; }
       if (e.altKey && !e.shiftKey && /^[0-6]$/.test(e.key)) { e.preventDefault(); setStyle(e.key === '0' ? 'p' : 'h' + e.key); return; }
@@ -3566,6 +3739,7 @@ function wireKeyboard() {
     if (mod && e.key === '/') { e.preventDefault(); commandPalette(); }
     if (mod && e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); addTab(state.activeTabId); }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveCurrentContent(); save(true); toast('Saved', 'cloud_done'); }
+    if (mod && e.altKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); searchAllTabs(); return; }
     if (mod && (e.key.toLowerCase() === 'f' || (!e.shiftKey && e.key.toLowerCase() === 'h'))) { e.preventDefault(); findInTab(); }
     if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); showPaginationPreview(); return; }
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); linkModal(); }

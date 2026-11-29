@@ -17,6 +17,8 @@ Open **http://localhost:8000** in a modern browser. Create your first tab, give 
 ## What you can do
 
 - **Organize notes:** add, rename, duplicate, delete, reorder, expand, collapse, and search tabs. In a tab’s **⋮** menu, choose **Change emoji icon** to pick an icon or type or paste your own; remove it from the same dialog. The tab menu and drag-and-drop help manage the tree; breadcrumbs and the outline help you navigate it. The outline also lists headings in the current tab.
+- **Find notes across tabs:** choose **Search all tabs** in the sidebar or Edit menu to search titles and page text, including nested and collapsed tabs. Select a result to open its tab and jump to the matching text. **Ctrl/Cmd + F** still opens find and replace for the current tab.
+- **Pin frequently used tabs:** choose **Pin tab** in a tab’s **⋮** menu, or use **View → Pin or unpin current tab**. Pinned tabs appear above the tree and keep their original place in it. Pins are saved in the document and included in JSON backups.
 - **Write and format:** use headings, fonts, sizes, colors, links, images, lists, checklists, alignment, tables, and other rich-text tools. Active inline formatting is highlighted in the toolbar; Clear formatting removes inline styling and links from selected text, or resets formatting for the next text at the caret. It also resets a heading or quote when the selection is within that single block; multi-block structures such as tables and lists are preserved. Enter after or within a heading or quote starts a normal paragraph; Shift+Enter inserts a line break instead. Find and replace within the current tab with **Ctrl+F** (or **Cmd+F**), including match-case and regular-expression search. Replace all applies individually undoable replacements; regex replacement text is literal.
 - **Spelling suggestions:** With spellcheck enabled, right-click a word in editable text to see local English (US and Australian) suggestions. Pick one to replace the word; the edit can be undone. Choose **Add to personal dictionary** to accept a word in MegaDoc, or right-click it again to remove it. Personal words are case-insensitive, saved only in this browser and site origin (up to 5,000), and are not included in document JSON backups. On supported browsers MegaDoc draws its own temporary red underlines using the same local dictionaries and personal words, without changing document text. If highlighting is unsupported, the dictionary cannot load, or the tab exceeds the checker’s limits, it falls back to browser spellcheck for the rest of the session (reload to retry); those browser underlines use a separate dictionary and may remain after adding a word. MegaDoc does not check grammar. Suggestions currently cover English-letter words up to 32 characters, not code or words split across formatting; no text is sent to an external spelling service.
 - **Copy and paste formatting:** Copy or cut selected text with your browser shortcuts (or the Edit menu) to put formatted HTML and plain text on the clipboard. Paste retains common formatting, links, lists, tables and supported images; unsafe markup and unsupported styles are removed. Pasted external images may contact their hosts, and MegaDoc-specific links, footnotes and other interactive objects may not remain editable. Use your browser’s paste-without-formatting shortcut for plain text. Menu paste may require clipboard permission; if it is blocked, use the keyboard shortcut.
@@ -56,6 +58,7 @@ MegaDoc currently has no online accounts, hosted sharing, live collaboration, or
 | --- | --- |
 | Ctrl/Cmd + S | Save now |
 | Ctrl/Cmd + F | Find in the current tab |
+| Ctrl/Cmd + Alt + F | Search titles and text in all tabs |
 | Ctrl/Cmd + K | Insert a link |
 | Ctrl/Cmd + . or , | Superscript or subscript |
 | Ctrl/Cmd + Alt + 0–6 | Normal text or heading style |
@@ -94,6 +97,7 @@ NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node t
 NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node tests/image-adjustments.cjs
 NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node tests/docx-import.cjs
 NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node tests/document-roundtrip.cjs
+NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node tests/tab-navigation.cjs
 # PDF inspection tests also need pypdf.
 python3 -m pip install --target /tmp/megadoc-tests/python pypdf
 PYTHONPATH=/tmp/megadoc-tests/python NODE_PATH=/tmp/megadoc-tests/node_modules CHROMIUM_PATH=/path/to/chromium node tests/footnotes.cjs

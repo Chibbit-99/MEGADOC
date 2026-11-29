@@ -127,6 +127,13 @@ body.toolbar-hidden .ruler{display:none}
 .tabs-search{display:flex;align-items:center;gap:6px;margin:6px 12px 8px;padding:6px 10px;background:#eceeeb;border-radius:5px}
 .tabs-search .material-symbols-outlined{font-size:17px;color:var(--ink-3)}
 .tabs-search input{border:none;outline:none;background:transparent;font-size:13px;flex:1;min-width:0;color:var(--ink)}
+.tabs-search-all{align-self:flex-start;margin:0 12px 8px;padding:5px 6px;border-radius:5px;color:var(--blue-dark);font-size:13px}
+.tabs-search-all:hover{background:var(--hover)}
+.pinned-tabs{flex:none;max-height:32%;overflow:auto;margin:0 8px 6px;padding:4px 4px 6px;border-bottom:1px solid var(--line-2)}
+.pinned-tabs h2{padding:2px 6px;font-size:12px;font-weight:600;color:var(--ink-3)}
+.pinned-tab{display:block;width:100%;padding:6px;border-radius:5px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--ink)}
+.pinned-tab:hover{background:var(--hover)}
+.pinned-tab[aria-current="page"]{background:var(--blue-soft);font-weight:600}
 .tabs-tree{flex:1;overflow-y:auto;overflow-x:hidden;padding:2px 8px 12px}
 .tab-row{display:flex;align-items:center;gap:2px;height:32px;border-radius:4px;padding:0 6px 0 2px;cursor:pointer;position:relative;user-select:none;white-space:nowrap}
 .tab-row:hover{background:var(--hover)}
@@ -266,6 +273,11 @@ body.focus-mode .tabs-panel,body.focus-mode .statusbar{display:none}
 .outline-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;font-size:13.5px;width:100%;text-align:left}
 .outline-item:hover{background:var(--hover)}
 .outline-item .material-symbols-outlined{font-size:16px;color:var(--ink-3)}
+.document-search-result{display:block;width:100%;padding:8px;border-radius:6px;text-align:left;color:var(--ink);overflow-wrap:anywhere}
+.document-search-result:hover,.document-search-result:focus-visible{background:var(--hover)}
+.document-search-result strong,.document-search-result span{display:block}
+.document-search-result span{font-size:13px;color:var(--ink-2)}
+.document-search-result mark{background:var(--blue-soft);color:var(--ink);font-weight:600}
 .stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .stat-box{background:var(--hover);border-radius:8px;padding:12px;text-align:center}
 .stat-box .num{font-size:24px;font-weight:700;color:var(--ink)}
