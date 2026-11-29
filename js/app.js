@@ -93,6 +93,8 @@ function pathTo(id) {
   return path;
 }
 function totalTabs() { return Object.keys(state.tabs).length; }
+function tabsInTreeOrder() { return state.roots.flatMap(id => [id, ...descendants(id)]); }
+function tabPathLabel(id) { return pathTo(id).map(tab => tab.title).join(' › '); }
 
 /* ─────────────────────────── Toasts ─────────────────────────── */
 function toast(msg, icon = 'check_circle') {
@@ -196,7 +198,40 @@ function renderTree() {
     }
   }
   $('#statusTabs').textContent = `${totalTabs()} tab${totalTabs() === 1 ? '' : 's'}`;
+  renderPinnedTabs();
   renderCrumbs();
+}
+
+function renderPinnedTabs() {
+  const list = $('#pinnedTabList');
+  list.replaceChildren();
+  const pinned = searchQuery.trim() ? [] : tabsInTreeOrder().filter(id => getTab(id)?.tabPinned === true);
+  $('#pinnedTabs').classList.toggle('hidden', !pinned.length);
+  for (const id of pinned) {
+    const button = document.createElement('button');
+    button.className = 'pinned-tab';
+    button.textContent = getTab(id).title;
+    button.title = tabPathLabel(id);
+    button.setAttribute('aria-label', button.title);
+    if (id === state.activeTabId) button.setAttribute('aria-current', 'page');
+    button.addEventListener('click', () => {
+      // Open the editor on mobile even if this tab is already active.
+      openTabPage(id);
+      page.focus();
+    });
+    list.append(button);
+  }
+}
+
+function toggleTabPin(id = state.activeTabId) {
+  const tab = getTab(id);
+  if (!tab) { toast('Create a tab first', 'info'); return; }
+  const pinned = tab.tabPinned !== true;
+  if (pinned) tab.tabPinned = true;
+  else delete tab.tabPinned;
+  save();
+  renderPinnedTabs();
+  toast(pinned ? 'Tab pinned' : 'Tab unpinned');
 }
 
 function toggleExpand(id) {
@@ -208,6 +243,7 @@ function toggleExpand(id) {
 function selectTab(id, preserveTree = false, keepPanelOpen = false) {
   if (!getTab(id) || (preserveTree && state.activeTabId === id)) return;
   saveCurrentContent();
+  rememberTab(id);
   state.activeTabId = id;
   // auto-expand ancestors so the active tab is visible
   let cur = getTab(id);
@@ -221,15 +257,42 @@ function selectTab(id, preserveTree = false, keepPanelOpen = false) {
   if ($('#findbar').classList.contains('open')) runFind();
   if (preserveTree) {
     $$('#tabsTree .tab-row').forEach(row => row.classList.toggle('active', row.dataset.id === id));
+    renderPinnedTabs();
     renderCrumbs();
   } else renderTree();
   save();
   if (innerWidth <= 900 && !preserveTree && !keepPanelOpen) { $('#tabsPanel').classList.remove('open'); $('#panelReopen').setAttribute('aria-expanded', 'false'); }
 }
 
-function addTab(parentId = null, title = 'Untitled tab', afterId = null) {
+function openTabPage(id) {
+  if (id !== state.activeTabId) selectTab(id);
+  else if (innerWidth <= 900 && $('#tabsPanel').classList.contains('open')) togglePanel();
+}
+
+function recentTabIds(...first) {
+  const saved = Array.isArray(state.recentTabIds) ? state.recentTabIds : [];
+  return [...new Set([...first, state.activeTabId, ...saved])]
+    .filter(id => typeof id === 'string' && Object.hasOwn(state.tabs, id)).slice(0, 10);
+}
+
+function rememberTab(id) {
+  state.recentTabIds = recentTabIds(id);
+}
+
+function showRecentTabs() {
+  const ids = recentTabIds();
+  openModal('Recent tabs', `<div>${ids.map((id, index) => `<button class="outline-item" data-recent-index="${index}"${id === state.activeTabId ? ' aria-current="page"' : ''}>${esc(tabPathLabel(id))}</button>`).join('') || '<p>No tabs visited yet.</p>'}</div>`, '', document.activeElement);
+  $$('#modal [data-recent-index]').forEach(button => button.addEventListener('click', () => {
+    closeModal();
+    openTabPage(ids[Number(button.dataset.recentIndex)]);
+    page.focus({preventScroll: true});
+  }));
+  ($('#modal .outline-item') || $('#modalClose')).focus();
+}
+
+function addTab(parentId = null, title = 'Untitled tab', afterId = null, {content = '', rename = true} = {}) {
   const id = uid();
-  state.tabs[id] = { id, title, parentId, children: [], content: '', updatedAt: Date.now(), history: [], comments: [] };
+  state.tabs[id] = { id, title, parentId, children: [], content, updatedAt: Date.now(), history: [], comments: [] };
   if (parentId && getTab(parentId)) {
     const siblings = getTab(parentId).children;
     const index = afterId ? siblings.indexOf(afterId) : -1;
@@ -241,7 +304,7 @@ function addTab(parentId = null, title = 'Untitled tab', afterId = null) {
   }
   save(); selectTab(id, false, true);
   if (innerWidth <= 900) { $('#tabsPanel').classList.add('open'); $('#panelReopen').setAttribute('aria-expanded', 'true'); }
-  requestAnimationFrame(() => {
+  if (rename) requestAnimationFrame(() => {
     const row = $(`.tab-row[data-id="${id}"]`);
     if (row) startRename(id, row);
   });
@@ -251,6 +314,40 @@ function addTab(parentId = null, title = 'Untitled tab', afterId = null) {
 function addSiblingTab(id) {
   const tab = getTab(id);
   if (tab) addTab(tab.parentId, 'Untitled tab', id);
+}
+
+const TAB_TEMPLATES = [
+  {name: 'Meeting notes', sections: ['Agenda', 'Discussion', 'Decisions', 'Action items']},
+  {name: 'Project plan', sections: ['Goal', 'Scope', 'Milestones', 'Next steps']},
+  {name: 'Study notes', sections: ['Topic', 'Key concepts', 'Examples', 'Questions to revisit']},
+];
+
+function newTabFromTemplate() {
+  const currentTab = getTab(state.activeTabId);
+  openModal('New tab from template', `
+    <div class="field"><label for="tabTemplate">Template</label><select id="tabTemplate">${TAB_TEMPLATES.map((template, index) => `<option value="${index}">${template.name}</option>`).join('')}</select></div>
+    <div class="field"><label for="templateTitle">Tab title</label><input id="templateTitle" maxlength="120"></div>
+    <div class="field"><label for="templateLocation">Location</label><select id="templateLocation"><option value="root">Top level</option>${currentTab ? `<option value="child">Under ${esc(currentTab.title)}</option>` : ''}</select></div>
+    <p id="templateSections"></p>`,
+  '<button class="btn text" id="mCancel">Cancel</button><button class="btn primary" id="mOk">Create tab</button>');
+  const templateSelect = $('#tabTemplate'), title = $('#templateTitle');
+  const preview = () => {
+    const template = TAB_TEMPLATES[Number(templateSelect.value)];
+    title.placeholder = template.name;
+    $('#templateSections').textContent = template.sections.join(' · ');
+  };
+  templateSelect.addEventListener('change', preview);
+  $('#mCancel').addEventListener('click', closeModal);
+  $('#mOk').addEventListener('click', () => {
+    const template = TAB_TEMPLATES[Number(templateSelect.value)];
+    const parent = $('#templateLocation').value === 'child' ? currentTab : null;
+    if (parent && getTab(parent.id) !== parent) { closeModal(); toast('The parent tab is no longer available', 'info'); return; }
+    const content = template.sections.map(section => `<h2>${section}</h2><p><br></p>`).join('');
+    closeModal();
+    addTab(parent?.id || null, title.value.trim() || template.name, null, {content, rename: false});
+  });
+  preview();
+  templateSelect.focus();
 }
 
 function duplicateTab(id) {
@@ -286,6 +383,7 @@ function deleteTab(id) {
       if (state.activeTabId === id || !getTab(state.activeTabId)) {
         state.activeTabId = state.roots[0] || null;
       }
+      if (Array.isArray(state.recentTabIds)) rememberTab(state.activeTabId);
       save(); loadTabContent(); renderTree();
       toast('Tab deleted', 'delete');
     }
@@ -315,6 +413,43 @@ function moveTabBy(id, dir) {
   if (j < 0 || j >= sibs.length) return;
   [sibs[i], sibs[j]] = [sibs[j], sibs[i]];
   save(); renderTree();
+}
+
+function moveTabDialog(id) {
+  const tab = getTab(id);
+  if (!tab) { toast('Create a tab first', 'info'); return; }
+  const unavailable = new Set([id, ...descendants(id)]);
+  const parents = [null, ...tabsInTreeOrder().filter(candidate => !unavailable.has(candidate))];
+  openModal('Move tab', `<div class="field"><label for="moveTabParent">Move ${esc(tab.title)} to</label>
+    <select id="moveTabParent">${parents.map((parent, index) => `<option value="${index}"${parent === (tab.parentId || null) ? ' selected' : ''}>${parent ? esc(tabPathLabel(parent)) : 'Top level'}</option>`).join('')}</select></div>`,
+    '<button class="btn text" id="mCancel">Cancel</button><button class="btn primary" id="mOk">Move tab</button>');
+  $('#mCancel').addEventListener('click', closeModal);
+  $('#mOk').addEventListener('click', () => {
+    const parentId = parents[Number($('#moveTabParent').value)];
+    if (getTab(id) !== tab || (parentId !== null && (!getTab(parentId) || parentId === id || descendants(id).includes(parentId)))) {
+      closeModal(); toast('The destination changed. Open Move tab again.', 'info'); return;
+    }
+    closeModal();
+    if (parentId === (tab.parentId || null)) return;
+    const source = siblingsOf(id), index = source.indexOf(id);
+    if (index < 0) return;
+    source.splice(index, 1);
+    tab.parentId = parentId;
+    siblingsOf(id).push(id);
+    for (const parent of pathTo(id).slice(0, -1)) {
+      if (!state.expanded.includes(parent.id)) state.expanded.push(parent.id);
+    }
+    save(); renderTree(); toast('Tab moved', 'move_item');
+  });
+  $('#moveTabParent').focus();
+}
+
+const tabTitleCollator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+function sortSiblingTabs(id) {
+  if (!getTab(id)) return;
+  const siblings = siblingsOf(id);
+  siblings.sort((a, b) => tabTitleCollator.compare(getTab(a).title, getTab(b).title));
+  save(); renderTree(); toast('Sibling tabs sorted A–Z');
 }
 
 function startRename(id, row) {
@@ -352,9 +487,12 @@ function openTabMenu(id, anchor) {
     <button class="mi" data-a="addchild"><span class="material-symbols-outlined">add_circle</span> Add subtab</button>
     <button class="mi" data-a="addroot"><span class="material-symbols-outlined">note_add</span> Add top-level tab</button>
     <button class="mi" data-a="duplicate"><span class="material-symbols-outlined">content_copy</span> Duplicate</button>
+    <button class="mi" data-a="pin">${menuIcon('bookmark_add')} ${t.tabPinned === true ? 'Unpin tab' : 'Pin tab'}</button>
     <div class="mi-sep"></div>
     <button class="mi" data-a="up"><span class="material-symbols-outlined">arrow_upward</span> Move up</button>
     <button class="mi" data-a="down"><span class="material-symbols-outlined">arrow_downward</span> Move down</button>
+    <button class="mi" data-a="move">${menuIcon('move_item')} Move to…</button>
+    <button class="mi" data-a="sort">${menuIcon('list')} Sort sibling tabs A–Z</button>
     <button class="mi" data-a="expand"><span class="material-symbols-outlined">unfold_more</span> Expand subtree</button>
     <div class="mi-sep"></div>
     <button class="mi danger" data-a="delete"><span class="material-symbols-outlined">delete</span> Delete</button>`;
@@ -371,8 +509,11 @@ function openTabMenu(id, anchor) {
     if (a === 'addchild') addTab(id);
     if (a === 'addroot') addTab(null);
     if (a === 'duplicate') duplicateTab(id);
+    if (a === 'pin') toggleTabPin(id);
     if (a === 'up') moveTabBy(id, -1);
     if (a === 'down') moveTabBy(id, 1);
+    if (a === 'move') moveTabDialog(id);
+    if (a === 'sort') sortSiblingTabs(id);
     if (a === 'expand') { [id, ...descendants(id)].forEach(d => { if (!state.expanded.includes(d)) state.expanded.push(d); }); save(); renderTree(); }
     if (a === 'delete') deleteTab(id);
   }));
@@ -679,6 +820,103 @@ function exec(cmd, val = null) {
   if (alignImage) { selectedImage = $$('#page img')[imageIndex] || null; updateImageControls(); }
   else if (selectedImage && !page.contains(selectedImage)) clearImageSelection();
   saveCurrentContent(); updateWordCount(); save(); syncFormatButtons();
+}
+
+function captureTextInsertion() {
+  const tab = getTab(state.activeTabId);
+  if (!tab || mode === 'viewing') { toast('Open an editable tab first', 'edit_off'); return null; }
+  focusPage();
+  const selection = getSelection();
+  if (!selection.rangeCount || !page.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+    toast('Place the caret in the tab first', 'info'); return null;
+  }
+  const range = selection.getRangeAt(0).cloneRange(), html = page.innerHTML;
+  return text => {
+    if (getTab(state.activeTabId) !== tab || mode === 'viewing' || !page.contains(range.commonAncestorContainer) || page.innerHTML !== html) {
+      toast('The editor changed. Select the insertion point again.', 'info'); return;
+    }
+    editorRange = range;
+    exec('insertText', text);
+  };
+}
+
+function insertDateTime() {
+  const insert = captureTextInsertion();
+  if (!insert) return;
+  const now = new Date();
+  const iso = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  const formats = [
+    ['Date', now.toLocaleDateString(undefined, {dateStyle: 'long'})],
+    ['Time', now.toLocaleTimeString(undefined, {timeStyle: 'short'})],
+    ['Date and time', now.toLocaleString(undefined, {dateStyle: 'long', timeStyle: 'short'})],
+    ['ISO date', iso],
+  ];
+  openModal('Insert date and time', `
+    <div class="field"><label for="dateTimeFormat">Format</label><select id="dateTimeFormat">${formats.map(([label], index) => `<option value="${index}">${label}</option>`).join('')}</select></div>
+    <p id="dateTimePreview" aria-live="polite"></p>`,
+  '<button class="btn text" id="mCancel">Cancel</button><button class="btn primary" id="mOk">Insert</button>');
+  const format = $('#dateTimeFormat');
+  const value = () => formats[Number(format.value)][1];
+  const preview = () => { $('#dateTimePreview').textContent = value(); };
+  format.addEventListener('change', preview);
+  $('#mCancel').addEventListener('click', closeModal);
+  $('#mOk').addEventListener('click', () => { closeModal(); insert(value()); });
+  preview();
+  format.focus();
+}
+
+function showWritingSnippets() {
+  const insert = captureTextInsertion();
+  if (!insert) return;
+  const documentState = state;
+  openModal('Writing snippets', `
+    <div class="field"><label for="snippetChoice">Saved snippet</label><select id="snippetChoice"></select></div>
+    <div class="field"><label for="snippetName">Name</label><input id="snippetName" maxlength="80"></div>
+    <div class="field"><label for="snippetText">Text</label><textarea id="snippetText" rows="6" maxlength="10000"></textarea></div>`,
+  '<button class="btn text" id="snippetRemove">Remove</button><button class="btn text" id="snippetSave">Save snippet</button><button class="btn primary" id="snippetInsert">Insert text</button>');
+  const choice = $('#snippetChoice'), name = $('#snippetName'), text = $('#snippetText');
+  const remove = $('#snippetRemove');
+  const saved = () => Array.isArray(documentState.writingSnippets) ? documentState.writingSnippets : [];
+  const choose = () => {
+    const snippet = choice.value === '' ? null : saved()[Number(choice.value)];
+    name.value = snippet?.name || '';
+    text.value = snippet?.text || '';
+    remove.disabled = !snippet;
+  };
+  const refresh = (value = '') => {
+    choice.replaceChildren(new Option('New snippet', ''));
+    saved().forEach((snippet, index) => {
+      if (typeof snippet?.name === 'string' && typeof snippet.text === 'string') choice.add(new Option(snippet.name, index));
+    });
+    choice.value = String(value);
+    choose();
+  };
+  const canChange = () => {
+    if (state === documentState) return true;
+    closeModal(); toast('The document changed. Open Writing snippets again.', 'info'); return false;
+  };
+  choice.addEventListener('change', choose);
+  $('#snippetSave').addEventListener('click', () => {
+    if (!canChange()) return;
+    const label = name.value.trim(), body = text.value;
+    if (!label || !body.trim()) { toast('Enter a snippet name and text', 'info'); return; }
+    const snippets = saved().slice();
+    const index = choice.value === '' ? snippets.length : Number(choice.value);
+    snippets[index] = {...snippets[index], name: label, text: body};
+    state.writingSnippets = snippets;
+    save(); refresh(index); toast('Snippet saved');
+  });
+  remove.addEventListener('click', () => {
+    if (choice.value === '' || !canChange()) return;
+    state.writingSnippets = saved().filter((_, index) => index !== Number(choice.value));
+    save(); refresh(); toast('Snippet removed');
+  });
+  $('#snippetInsert').addEventListener('click', () => {
+    if (!text.value.trim()) { toast('Enter text or choose a saved snippet', 'info'); return; }
+    closeModal(); insert(text.value);
+  });
+  refresh();
+  choice.focus();
 }
 // removeFormat on a collapsed caret does not stop inheriting ancestor styles in
 // Chromium. Defer a temporary plain-text anchor until the next input, then remove
@@ -1410,12 +1648,14 @@ const MENUS = [
   { label: 'File', items: [
     { icon: 'note_add', label: 'New tab', shortcut: 'Ctrl+Alt+N', fn: () => addTab(null) },
     { icon: 'add_circle', label: 'New subtab', fn: () => addTab(state.activeTabId) },
+    { icon: 'note_add', label: 'New tab from template…', fn: newTabFromTemplate },
     { sep: true },
     { icon: 'download', label: 'Export as JSON', fn: exportJSON },
     { icon: 'upload', label: 'Import JSON…', fn: () => $('#importFile').click() },
     { icon: 'upload_file', label: 'Import text, HTML, DOCX or ODT as a new tab…', fn: localImportDialog },
     { icon: 'text_snippet', label: 'Export current tab as text', fn: () => exportLocalContent('text') },
     { icon: 'html', label: 'Export current tab as HTML', fn: () => exportLocalContent('html') },
+    { icon: 'html', label: 'Export all tabs as HTML', fn: exportDocumentHTML },
     { icon: 'description', label: 'Export current tab as DOCX…', fn: () => exportOfficeDialog('docx') },
     { icon: 'description', label: 'Export current tab as ODT…', fn: () => exportOfficeDialog('odt') },
     { icon: 'cloud_upload', label: 'Export current tab to Google Docs…', fn: googleDocsExportDialog },
@@ -1442,9 +1682,14 @@ const MENUS = [
     { sep: true },
     { icon: 'select_all', label: 'Select all', shortcut: 'Ctrl+A', fn: () => exec('selectAll') },
     { icon: 'find_replace', label: 'Find in tab', shortcut: 'Ctrl+F', fn: findInTab },
+    { icon: 'search', label: 'Search all tabs…', shortcut: 'Ctrl+Alt+F', fn: searchAllTabs },
   ]},
   { label: 'View', items: [
     { icon: 'view_sidebar', label: 'Toggle tabs panel', fn: () => togglePanel() },
+    { icon: 'bookmark_add', label: 'Pin or unpin current tab', fn: () => toggleTabPin() },
+    { icon: 'history', label: 'Recent tabs…', fn: showRecentTabs },
+    { icon: 'move_item', label: 'Move current tab…', fn: () => moveTabDialog(state.activeTabId) },
+    { icon: 'list', label: 'Sort current tab’s siblings A–Z', fn: () => sortSiblingTabs(state.activeTabId) },
     { icon: 'description', label: 'Page view / pageless…', fn: tabViewModal },
     { icon: 'picture_as_pdf', label: 'Paginated preview', fn: showPaginationPreview },
     { icon: 'zoom_in', label: 'Zoom in', shortcut: 'Ctrl++', fn: () => setZoom(Math.min(200, state.zoom + 25)) },
@@ -1453,6 +1698,8 @@ const MENUS = [
     { icon: 'keyboard_arrow_up', label: 'Hide toolbar', fn: () => document.body.classList.add('toolbar-hidden') },
   ]},
   { label: 'Insert', items: [
+    { icon: 'event', label: 'Date and time…', fn: insertDateTime },
+    { icon: 'text_snippet', label: 'Writing snippets…', fn: showWritingSnippets },
     { icon: 'image', label: 'Image (URL)…', fn: () => toolbarActions.image() },
     { icon: 'link', label: 'Link', shortcut: 'Ctrl+K', fn: () => toolbarActions.link() },
     { icon: 'bookmark_add', label: 'Bookmark…', fn: () => bookmarkModal() },
@@ -1493,7 +1740,9 @@ const MENUS = [
     { icon: 'format_list_numbered', label: 'List options…', fn: listOptionsModal },
   ]},
   { label: 'Tools', items: [
-    { icon: 'fact_check', label: 'Word count', fn: showDetails },
+    { icon: 'fact_check', label: 'Word count', fn: () => showDetails('tab') },
+    { icon: 'checklist', label: 'Checklist overview…', fn: showChecklistOverview },
+    { icon: 'link', label: 'Link directory…', fn: showLinkDirectory },
     { icon: 'spellcheck', label: 'Toggle spellcheck', fn: () => toolbarActions.spellcheck() },
     { icon: 'list', label: 'Outline (all tabs)', fn: showOutline },
     { icon: 'search', label: 'Search menus', shortcut: 'Ctrl+/', fn: commandPalette },
@@ -2096,42 +2345,68 @@ function findInTab() {
   if (!getTab(state.activeTabId)) { toast('Create a tab first', 'search_off'); return; }
   $('#findbar').classList.add('open'); $('#findInput').focus(); $('#findInput').select(); runFind();
 }
+function literalSearchPattern(query) {
+  return query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function* searchTextGroups(root) {
+  // Search within each text block, including inline formatting, but never across
+  // paragraphs, table cells, or non-editable controls (which could destroy them).
+  const blocks = 'p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th';
+  const excluded = 'script,style,canvas,svg,video,audio,iframe,button,[contenteditable="false"]';
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let node, group;
+  while ((node = walker.nextNode())) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (group && node.matches(`br,img,input,hr,${blocks},${excluded}`)) {
+        yield group;
+        group = null;
+      }
+      continue;
+    }
+    const excludedAncestor = node.parentElement?.closest(excluded);
+    if (!node.length || (excludedAncestor && excludedAncestor !== root)) continue;
+    const block = node.parentElement?.closest(blocks) || root;
+    if (group && block !== group.block) {
+      yield group;
+      group = null;
+    }
+    if (!group) group = {block, text: '', nodes: []};
+    group.nodes.push({node, start: group.text.length});
+    group.text += node.data;
+  }
+  if (group) yield group;
+}
+
+function* searchMatches(root, pattern) {
+  for (const group of searchTextGroups(root)) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(group.text))) {
+      if (!match[0].length) { pattern.lastIndex += pattern.unicode && group.text.codePointAt(pattern.lastIndex) > 0xffff ? 2 : 1; continue; }
+      yield {group, start: match.index, end: pattern.lastIndex};
+    }
+  }
+}
+
+function searchMatchRange({group, start, end}) {
+  const first = group.nodes.find(n => n.start <= start && start < n.start + n.node.length);
+  const last = group.nodes.find(n => n.start < end && end <= n.start + n.node.length);
+  const range = document.createRange();
+  range.setStart(first.node, start - first.start);
+  range.setEnd(last.node, end - last.start);
+  return range;
+}
+
 function findRanges(q) {
   findError = '';
   if (!q) return [];
   let pattern;
   try {
-    const slash = String.fromCharCode(92);
-    const source = $('#findRegex').checked ? q : Array.from(q, c => '.*+?^${}()|[]'.includes(c) || c === slash ? slash + c : c).join('');
-    pattern = new RegExp(source, $('#findCase').checked ? 'gu' : 'giu');
+    pattern = new RegExp($('#findRegex').checked ? q : literalSearchPattern(q), $('#findCase').checked ? 'gu' : 'giu');
   } catch { findError = 'Invalid regular expression'; return []; }
-  // Search within each text block, including inline formatting, but never across
-  // paragraphs, table cells, or non-editable controls (which could destroy them).
-  const walker = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
-  const groups = []; let node, previous;
-  while ((node = walker.nextNode())) {
-    if (node.nodeType === Node.ELEMENT_NODE) {
-      if (node.matches('br,img,input,hr,canvas,svg,video,audio,iframe,button,[contenteditable="false"]')) previous = null;
-      continue;
-    }
-    const parent = node.parentElement;
-    if (!parent || parent.closest('script,style,[contenteditable="false"],button')) { previous = null; continue; }
-    const block = parent.closest('p,div,h1,h2,h3,h4,h5,h6,blockquote,pre,li,td,th') || page;
-    if (!previous || previous.block !== block) { previous = {block, text:'', nodes:[]}; groups.push(previous); }
-    previous.nodes.push({node, start:previous.text.length}); previous.text += node.data;
-  }
   const ranges = [];
-  for (const group of groups) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(group.text))) {
-      if (!match[0].length) { pattern.lastIndex += pattern.unicode && group.text.codePointAt(pattern.lastIndex) > 0xffff ? 2 : 1; continue; }
-      const hit = match.index, endOffset = hit + match[0].length;
-      const start = group.nodes.find(n => hit >= n.start && hit < n.start + n.node.length);
-      const end = group.nodes.find(n => endOffset > n.start && endOffset <= n.start + n.node.length);
-      if (start && end) { const range = document.createRange(); range.setStart(start.node, hit - start.start); range.setEnd(end.node, endOffset - end.start); ranges.push(range); }
-    }
-  }
+  for (const match of searchMatches(page, pattern)) ranges.push(searchMatchRange(match));
   return ranges;
 }
 function refreshFindCount() {
@@ -2171,6 +2446,92 @@ function replaceFind(all = false) {
 }
 function closeFind() { $('#findbar').classList.remove('open'); }
 
+function* documentSearchResults(pattern) {
+  // Templates keep inactive tab HTML inert while it is searched.
+  const template = document.createElement('template');
+  for (const id of tabsInTreeOrder()) {
+    const tab = getTab(id);
+    if (!tab) continue;
+    pattern.lastIndex = 0;
+    if (pattern.test(tab.title)) yield {id};
+    const active = id === state.activeTabId;
+    if (!active) template.innerHTML = tab.content;
+    let occurrence = 0;
+    for (const {group, start, end} of searchMatches(active ? page : template.content, pattern)) {
+      const before = Math.max(0, start - 36);
+      const after = Math.min(group.text.length, end + 48);
+      const snippet = `${before ? '…' : ''}${esc(group.text.slice(before, start))}<mark>${esc(group.text.slice(start, end))}</mark>${esc(group.text.slice(end, after))}${after < group.text.length ? '…' : ''}`;
+      yield {id, occurrence, snippet};
+      occurrence++;
+    }
+  }
+}
+
+function openDocumentSearchResult({id, occurrence}, query) {
+  closeModal();
+  closeFind();
+  openTabPage(id);
+  page.focus({preventScroll: true});
+  if (occurrence === undefined) return;
+  const pattern = new RegExp(literalSearchPattern(query), 'giu');
+  for (const match of searchMatches(page, pattern)) {
+    if (occurrence-- !== 0) continue;
+    const range = searchMatchRange(match);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const scroll = $('#pageScroll');
+    const matchRect = range.getBoundingClientRect();
+    const viewport = scroll.getBoundingClientRect();
+    if (matchRect.top < viewport.top || matchRect.bottom > viewport.bottom) {
+      scroll.scrollTop += matchRect.top - viewport.top - viewport.height / 2;
+    }
+    if (matchRect.left < viewport.left || matchRect.right > viewport.right) {
+      scroll.scrollLeft += matchRect.left - viewport.left - 16;
+    }
+    break;
+  }
+}
+
+function searchAllTabs() {
+  const trigger = document.activeElement;
+  closeMenus();
+  openModal('Search all tabs', `
+    <div class="field"><label for="documentSearchInput">Search tab titles and text</label>
+      <input type="search" id="documentSearchInput" autocomplete="off" /></div>
+    <p id="documentSearchStatus" role="status"></p>
+    <div id="documentSearchResults"></div>`, '', trigger);
+  const input = $('#documentSearchInput');
+  const status = $('#documentSearchStatus');
+  const results = $('#documentSearchResults');
+  const limit = 100;
+  input.addEventListener('input', () => {
+    results.replaceChildren();
+    const query = input.value.trim();
+    status.textContent = '';
+    if (!query) return;
+    let count = 0;
+    const pattern = new RegExp(literalSearchPattern(query), 'giu');
+    for (const result of documentSearchResults(pattern)) {
+      if (++count > limit) break;
+      const button = document.createElement('button');
+      button.className = 'document-search-result';
+      const path = tabPathLabel(result.id);
+      button.innerHTML = `<strong>${esc(path)}</strong><span>${result.snippet ?? 'Tab title'}</span>`;
+      button.addEventListener('click', () => openDocumentSearchResult(result, query));
+      results.append(button);
+    }
+    status.textContent = count > limit ? `Showing the first ${limit} matches. Refine your search for more specific results.`
+      : count === 0 ? 'No matches' : `${count} match${count === 1 ? '' : 'es'}`;
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    results.firstElementChild?.click();
+  });
+  input.focus();
+}
+
 
 function exportJSON() {
   saveCurrentContent();
@@ -2196,9 +2557,99 @@ function exportLocalContent(format) {
     output = `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(tab.title || 'MegaDoc tab')}</title><style>${$('#paragraphStyleRules').textContent.replace(/\.page/g, 'body')} @media print{hr[data-megadoc-page-break]{break-before:page;page-break-before:always;border:0;height:0;margin:0}} @supports not (object-view-box:inset(1%)){img[data-megadoc-crop]{object-fit:contain;aspect-ratio:auto!important;height:auto!important}}</style></head><body>\n${safe}\n${makeFootnotesSection()?.outerHTML || ''}\n</body></html>\n`;
     type = 'text/html;charset=utf-8'; extension = 'html';
   }
-  const file = new Blob([output], {type}); const a = document.createElement('a');
-  a.href = URL.createObjectURL(file); a.download = `${(tab.title || 'MegaDoc tab').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')}.${extension}`;
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); toast(`Current tab exported as ${extension.toUpperCase()}`, 'download');
+  downloadLocalFile(output, type, tab.title || 'MegaDoc tab', extension);
+  toast(`Current tab exported as ${extension.toUpperCase()}`, 'download');
+}
+
+function downloadLocalFile(output, type, title, extension) {
+  const file = new Blob([output], {type}), link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = `${title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')}.${extension}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function exportDocumentHTML() {
+  if (!state.roots.length) { toast('Create a tab first', 'info'); return; }
+  if (!window.DOMPurify) { toast('HTML sanitizer is unavailable', 'error'); return; }
+  const tabs = new Map();
+  for (const id of tabsInTreeOrder()) {
+    const tab = getTab(id);
+    if (!tab) continue;
+    const section = document.createElement('section'), heading = document.createElement('h2'), body = document.createElement('div');
+    const number = tabs.size + 1;
+    section.id = `tab-${number}`;
+    section.className = 'export-tab';
+    heading.textContent = tabPathLabel(id);
+    body.className = 'export-tab-body';
+    const html = id === state.activeTabId ? page.innerHTML : tab.content;
+    body.append(DOMPurify.sanitize(html, {
+      RETURN_DOM_FRAGMENT: true,
+      USE_PROFILES: {html: true, mathMl: true},
+      FORBID_TAGS: ['base', 'embed', 'form', 'iframe', 'link', 'meta', 'object', 'style'],
+      FORBID_ATTR: ['autofocus', 'formaction', 'ping'],
+    }));
+    const notes = makeFootnotesSection(body);
+    if (notes) body.append(notes);
+    body.querySelectorAll('input,button,select,textarea').forEach(control => { control.disabled = true; });
+    section.append(heading, body);
+    tabs.set(id, {section, heading, body});
+  }
+
+  const anchors = new Map(), links = new Map();
+  for (const {section, body} of tabs.values()) {
+    const oldIds = new Map();
+    let index = 0;
+    anchors.set(section, section.id);
+    for (const node of body.querySelectorAll('[id], h1, h2, h3, h4, h5, h6, [data-megadoc-bookmark]')) {
+      if (node.id) oldIds.set(node.id, oldIds.has(node.id) ? null : node);
+      anchors.set(node, `${section.id}-item-${++index}`);
+    }
+    for (const link of body.querySelectorAll('a')) {
+      const href = link.getAttribute('href');
+      if (link.hasAttribute('data-megadoc-tab-target')) {
+        const destination = tabs.get(link.dataset.megadocTabTarget);
+        if (!destination) { links.set(link, null); continue; }
+        const target = internalLinkTarget(destination.body, link.dataset);
+        links.set(link, target === destination.body ? destination.section : target);
+      } else if (link.hasAttribute('data-megadoc-toc-index')) {
+        links.set(link, uniqueHeading(body, link.dataset.megadocTocId, link.dataset.megadocTocText, true));
+      } else if (href?.startsWith('#')) {
+        let name = href.slice(1);
+        try { name = decodeURIComponent(name); } catch { /* retain the literal ID */ }
+        links.set(link, oldIds.get(name));
+      }
+    }
+  }
+  for (const {body} of tabs.values()) body.querySelectorAll('[contenteditable]').forEach(node => node.removeAttribute('contenteditable'));
+  for (const [node, id] of anchors) node.id = id;
+  for (const [link, target] of links) {
+    const anchor = anchors.get(target);
+    if (anchor) link.setAttribute('href', `#${anchor}`);
+    else link.removeAttribute('href');
+  }
+
+  const title = state.docTitle || 'MegaDoc';
+  const styles = $('#paragraphStyleRules').textContent.replace(/\.page\b/g, '.export-tab-body');
+  const contents = [...tabs.values()].map(({section, heading}) => `<li><a href="#${section.id}">${esc(heading.textContent)}</a></li>`).join('');
+  const sections = [...tabs.values()].map(({section}) => section.outerHTML).join('\n');
+  const output = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)}</title><style>
+body{margin:2rem auto;max-width:56rem;padding:0 1rem;font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+nav li{margin-block:.3rem}
+a{color:#1846a0}img{max-width:100%}
+.export-tab{margin-block:2rem;padding-block-start:1rem;border-top:1px solid #ccd0d7}
+.export-tab>h2{margin-block-start:0}
+.export-tab-body{font:11pt/1.5 Arial,sans-serif;overflow:auto}
+table{border-collapse:collapse}td,th{padding:.4rem;border:1px solid #ccd0d7}blockquote{border-inline-start:3px solid #ccd0d7;padding-inline-start:1rem}
+.checklist{list-style:none}.megadoc-footnotes{margin-block-start:2rem}
+@media print{hr[data-megadoc-page-break]{break-before:page;page-break-before:always;border:0;height:0;margin:0}}
+${styles}</style></head>
+<body><header><h1>${esc(title)}</h1></header><nav aria-label="Document tabs"><h2>Tabs</h2><ol>${contents}</ol></nav>
+<main>${sections}</main></body></html>`;
+  downloadLocalFile(output, 'text/html;charset=utf-8', title, 'html');
+  toast('All tabs exported as HTML', 'download');
 }
 // The deployment is public configuration, never a credential. URLs with extra
 // parameters are rejected so the export controls exactly what is sent.
@@ -2598,17 +3049,26 @@ function resetAll() {
 }
 
 /* ─────────────────────────── Modals ─────────────────────────── */
-function openModal(title, bodyHTML, footHTML = '') {
+let modalReturnFocus = null;
+function openModal(title, bodyHTML, footHTML = '', returnFocus = null) {
   if (googleDocsCleanup) googleDocsCleanup();
+  modalReturnFocus = returnFocus;
   $('#modal').innerHTML = `
-    <div class="modal-head"><span class="modal-title">${esc(title)}</span>
+    <div class="modal-head"><span class="modal-title" id="modalTitle">${esc(title)}</span>
       <button class="icon-btn sm" id="modalClose" aria-label="Close"><span class="material-symbols-outlined">close</span></button></div>
     <div class="modal-body">${bodyHTML}</div>
     ${footHTML ? `<div class="modal-foot">${footHTML}</div>` : ''}`;
   $('#modalBackdrop').classList.remove('hidden');
   $('#modalClose').addEventListener('click', closeModal);
 }
-function closeModal() { if (googleDocsCleanup) googleDocsCleanup(); $('#modalBackdrop').classList.add('hidden'); const frame = $('#googleDocsFrame'); if (frame) { frame.remove(); $('#googleDocsTop')?.removeAttribute('href'); } }
+function closeModal() {
+  if (googleDocsCleanup) googleDocsCleanup();
+  $('#modalBackdrop').classList.add('hidden');
+  const frame = $('#googleDocsFrame');
+  if (frame) { frame.remove(); $('#googleDocsTop')?.removeAttribute('href'); }
+  modalReturnFocus?.focus({preventScroll: true});
+  modalReturnFocus = null;
+}
 $('#modalBackdrop').addEventListener('click', e => { if (e.target.id === 'modalBackdrop') closeModal(); });
 
 function confirmModal(title, bodyHTML, confirmLabel, onConfirm) {
@@ -2624,21 +3084,165 @@ function showShare() {
   $('#mExport').addEventListener('click', () => { closeModal(); exportJSON(); });
 }
 
-function showDetails() {
-  saveCurrentContent();
-  const allText = Object.values(state.tabs).map(t => t.content.replace(/<[^>]+>/g, ' ')).join(' ');
-  const words = allText.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).length;
-  const chars = allText.replace(/\s+/g, '').length;
-  openModal('Document details', `
-    <div class="stat-grid">
-      <div class="stat-box"><div class="num">${totalTabs()}</div><div class="lbl">Tabs (incl. subtabs)</div></div>
-      <div class="stat-box"><div class="num">${words.toLocaleString()}</div><div class="lbl">Words (all tabs)</div></div>
-      <div class="stat-box"><div class="num">${chars.toLocaleString()}</div><div class="lbl">Characters</div></div>
-      <div class="stat-box"><div class="num">${Math.max(1, Math.round(words / 200))}</div><div class="lbl">Reading time (min)</div></div>
-    </div>
-    <h3>Current tab</h3><p>${esc(getTab(state.activeTabId)?.title || '—')} · ${descendants(state.activeTabId).length} subtab${descendants(state.activeTabId).length === 1 ? '' : 's'} inside</p>`,
-    `<button class="btn text" id="mDone">Done</button>`);
+function* tabPages(ids = tabsInTreeOrder()) {
+  for (const id of ids) {
+    const tab = getTab(id);
+    if (!tab) continue;
+    if (id === state.activeTabId) yield [id, page];
+    else {
+      const template = document.createElement('template');
+      template.innerHTML = tab.content;
+      yield [id, template.content];
+    }
+  }
+}
+
+function writingStats(roots) {
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, {granularity: 'word'}) : null;
+  let words = 0, characters = 0, nonSpace = 0;
+  for (const root of roots) {
+    for (const {text} of searchTextGroups(root)) {
+      if (segmenter) {
+        for (const {isWordLike} of segmenter.segment(text)) if (isWordLike) words++;
+      } else words += (text.match(/[\p{L}\p{N}]+/gu) || []).length;
+      for (const character of text) {
+        characters++;
+        if (!/\s/u.test(character)) nonSpace++;
+      }
+    }
+  }
+  return [
+    ['Words', words.toLocaleString()],
+    ['Characters with spaces', characters.toLocaleString()],
+    ['Characters without spaces', nonSpace.toLocaleString()],
+    ['Reading time', words > 0 && words < 200 ? '&lt;1 min' : `${Math.round(words / 200)} min`],
+  ];
+}
+
+function showDetails(initialScope = 'all') {
+  const selection = getSelection();
+  const range = selection.rangeCount && page.contains(selection.getRangeAt(0).commonAncestorContainer) ? selection.getRangeAt(0) : editorRange;
+  const selected = range && !range.collapsed && page.contains(range.commonAncestorContainer) ? range.cloneContents() : null;
+  const activeId = state.activeTabId;
+  const tab = getTab(activeId), subtabCount = descendants(activeId).length;
+  openModal(initialScope === 'all' ? 'Document details' : 'Writing statistics', `
+    <div class="field"><label for="writingScope">Count text in</label><select id="writingScope">
+      <option value="all">All tabs (${totalTabs()})</option><option value="tab"${activeId ? '' : ' disabled'}>Current tab</option>${selected ? '<option value="selection">Selected text</option>' : ''}
+    </select></div><div class="stat-grid" id="writingStats" aria-live="polite"></div>
+    ${initialScope === 'all' && tab ? `<h3>Current tab</h3><p>${esc(tab.title)} · ${subtabCount} subtab${subtabCount === 1 ? '' : 's'}</p>` : ''}`,
+    '<button class="btn text" id="mDone">Done</button>');
+  const scope = $('#writingScope'), cached = new Map();
+  const render = () => {
+    const kind = scope.value;
+    if (!cached.has(kind)) {
+      const roots = kind === 'selection' ? [selected] : Array.from(tabPages(kind === 'all' ? undefined : [activeId]), ([, root]) => root);
+      cached.set(kind, writingStats(roots));
+    }
+    $('#writingStats').innerHTML = cached.get(kind).map(([label, value]) => `<div class="stat-box"><div class="num">${value}</div><div class="lbl">${label}</div></div>`).join('');
+  };
+  scope.value = initialScope === 'tab' && selected ? 'selection' : activeId ? initialScope : 'all';
+  scope.addEventListener('change', render);
   $('#mDone').addEventListener('click', closeModal);
+  render();
+  scope.focus();
+}
+
+function tabItems(selector, read) {
+  const items = [];
+  for (const [id, root] of tabPages()) {
+    const path = tabPathLabel(id);
+    root.querySelectorAll(selector).forEach((node, index) => {
+      const value = read(node);
+      if (value) items.push({...value, id, path, index, markup: node.outerHTML});
+    });
+  }
+  return items;
+}
+
+function jumpToTabItem(item, selector) {
+  closeModal();
+  openTabPage(item.id);
+  const target = state.activeTabId === item.id && page.querySelectorAll(selector)[item.index];
+  if (!target || target.outerHTML !== item.markup) { toast('This item changed. Open the list to refresh it.', 'info'); return; }
+  if (mode !== 'viewing') {
+    page.focus({preventScroll: true});
+    const selection = getSelection(), range = document.createRange();
+    range.selectNode(target);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  target.scrollIntoView({block: 'center'});
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    target.animate([{backgroundColor: 'var(--blue-soft)'}, {backgroundColor: 'transparent'}], 900);
+  }
+}
+
+function renderTabItems(items, selector, empty) {
+  const list = $('#tabItems');
+  const rows = document.createDocumentFragment();
+  for (const item of items) {
+    const button = document.createElement('button');
+    button.className = 'document-search-result';
+    button.innerHTML = `<strong>${esc(item.label)}</strong><span>${esc(item.path)}</span><span>${esc(item.detail)}</span>`;
+    button.addEventListener('click', () => jumpToTabItem(item, selector));
+    rows.append(button);
+  }
+  if (!items.length) {
+    const message = document.createElement('p');
+    message.textContent = empty;
+    rows.append(message);
+  }
+  list.replaceChildren(rows);
+}
+
+function showChecklistOverview() {
+  const selector = '.checklist > li';
+  const items = tabItems(selector, item => {
+    const checkbox = [...item.querySelectorAll('input[type="checkbox"]')].find(input => input.closest('li') === item);
+    const text = item.cloneNode(true);
+    text.querySelectorAll('ul,ol,script,style').forEach(list => list.remove());
+    const done = checkbox ? checkbox.checked : item.classList.contains('done');
+    return {label: text.textContent.replace(/\s+/g, ' ').trim() || 'Untitled task', done, detail: done ? 'Completed' : 'Open'};
+  });
+  const completed = items.filter(item => item.done).length;
+  openModal('Checklist overview', `
+    <p>${completed} of ${items.length} tasks completed across all tabs</p>
+    <div class="field"><label for="checklistFilter">Show tasks</label><select id="checklistFilter"><option value="all">All tasks</option><option value="open">Open</option><option value="done">Completed</option></select></div>
+    <div id="tabItems"></div>`);
+  const filter = $('#checklistFilter');
+  const render = () => renderTabItems(items.filter(item => filter.value === 'all' || item.done === (filter.value === 'done')), selector, 'No tasks match this filter.');
+  filter.addEventListener('change', render);
+  render();
+  filter.focus();
+}
+
+function showLinkDirectory() {
+  const selector = 'a[href],a[data-megadoc-tab-target]';
+  const items = tabItems(selector, link => {
+    if (link.matches('[data-megadoc-bookmark],[data-megadoc-footnote],[data-megadoc-toc-index]')) return null;
+    const targetId = link.dataset.megadocTabTarget;
+    const href = link.getAttribute('href');
+    if (!targetId && (!href || href === '#')) return null;
+    const detail = targetId ? tabPathLabel(targetId) || 'Missing destination tab' : href;
+    const label = link.textContent.trim() || link.querySelector('img')?.alt || detail;
+    return {label, detail, kind: targetId || href?.startsWith('#') ? 'internal' : 'external'};
+  });
+  openModal('Link directory', `
+    <div class="field"><label for="linkDirectorySearch">Search links and tab paths</label><input type="search" id="linkDirectorySearch"></div>
+    <div class="field"><label for="linkDirectoryKind">Link type</label><select id="linkDirectoryKind"><option value="all">All links</option><option value="internal">Internal</option><option value="external">External</option></select></div>
+    <div id="tabItems"></div>`);
+  const search = $('#linkDirectorySearch'), filter = $('#linkDirectoryKind');
+  const render = () => {
+    const query = search.value.trim().toLowerCase();
+    const matches = items.filter(item => (filter.value === 'all' || item.kind === filter.value) &&
+      [item.label, item.path, item.detail].some(value => value.toLowerCase().includes(query)));
+    renderTabItems(matches, selector, 'No links match this search.');
+  };
+  search.addEventListener('input', render);
+  filter.addEventListener('change', render);
+  render();
+  search.focus();
 }
 
 function showOutline() {
@@ -2690,6 +3294,7 @@ function showShortcuts() {
       <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↑/↓</kbd></td><td>Previous / next heading</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Insert link</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find in tab</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F</kbd></td><td>Search all tabs</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>Print</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Undo / Redo</td></tr>
       <tr><td><kbd>Ctrl</kbd>+<kbd>/</kbd></td><td>Search menus &amp; commands</td></tr>
@@ -2932,17 +3537,28 @@ function internalLinkModal() {
     closeModal(); exec('insertHTML', `<a href="#" data-megadoc-tab-target="${esc(target.tab)}"${data}>${esc(text)}</a>`);
   });
 }
+function uniqueHeading(root, id, text, excludeContents = false) {
+  const matches = [...root.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(heading => {
+    const protectedParent = heading.closest('[contenteditable="false"]');
+    return (!protectedParent || protectedParent === root) && (!excludeContents || !heading.closest('table[data-megadoc-toc]')) &&
+      (id ? heading.id === id : (heading.textContent.trim() || '(Untitled heading)') === text);
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function internalLinkTarget(root, {megadocBookmarkTarget: key, megadocHeadingIndex: index, megadocHeadingText: text, megadocHeadingId: headingId}) {
+  if (key) {
+    const matches = [...root.querySelectorAll('[data-megadoc-bookmark]')].filter(node => node.dataset.megadocBookmark === key);
+    return matches.length === 1 ? matches[0] : null;
+  }
+  return index !== undefined ? uniqueHeading(root, headingId, text) : root;
+}
+
 function followInternalLink(link) {
-  const id = link.dataset.megadocTabTarget, key = link.dataset.megadocBookmarkTarget, index = link.dataset.megadocHeadingIndex, text = link.dataset.megadocHeadingText, headingId = link.dataset.megadocHeadingId;
+  const id = link.dataset.megadocTabTarget;
   if (!getTab(id)) { toast('The target tab no longer exists', 'info'); return; }
   if (state.activeTabId !== id) selectTab(id);
-  let target;
-  if (key) { const matches = [...page.querySelectorAll('[data-megadoc-bookmark]')].filter(n => n.dataset.megadocBookmark === key); target = matches.length === 1 ? matches[0] : null; }
-  else if (index !== undefined) { const headings = [...page.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(n => !n.closest('[contenteditable="false"]'));
-    if (headingId) { const matches = headings.filter(n => n.id === headingId); target = matches.length === 1 ? matches[0] : null; }
-    else { const matches = headings.filter(n => (n.textContent.trim() || '(Untitled heading)') === text); target = matches.length === 1 ? matches[0] : null; }
-  }
-  else target = page;
+  const target = internalLinkTarget(page, link.dataset);
   if (!target) { toast('The bookmark or heading changed, is ambiguous, or no longer exists', 'info'); return; }
   target.scrollIntoView({block:'center', behavior:'smooth'});
   if (mode !== 'viewing') { page.focus(); const range = document.createRange(); if (target === page) { range.selectNodeContents(page); range.collapse(true); } else { range.selectNode(target); range.collapse(true); } const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); }
@@ -2960,17 +3576,17 @@ page.addEventListener('keydown', e => {
 
 // Notes live on their reference anchors. Printable/end-of-tab notes are derived
 // outside the editor so saving, undo and older versions retain the source data.
-function footnoteEntries() {
+function footnoteEntries(root = page) {
   const seen = new Set(), result = [];
-  for (const anchor of page.querySelectorAll('a[data-megadoc-footnote]')) {
+  for (const anchor of root.querySelectorAll('a[data-megadoc-footnote]')) {
     const key = anchor.dataset.megadocFootnote, number = Number(anchor.dataset.footnoteNumber), text = anchor.dataset.footnoteText;
     if (!key || seen.has(key) || !Number.isSafeInteger(number) || number < 1 || typeof text !== 'string') continue;
     seen.add(key); result.push({key,number,text});
   }
   return result;
 }
-function makeFootnotesSection() {
-  const notes = footnoteEntries(); if (!notes.length) return null;
+function makeFootnotesSection(root = page) {
+  const notes = footnoteEntries(root); if (!notes.length) return null;
   const section = document.createElement('section'), title = document.createElement('h2'), list = document.createElement('ol');
   section.className = 'megadoc-footnotes'; title.textContent = 'Footnotes (end of tab)'; section.append(title);
   for (const note of notes) {
@@ -3055,9 +3671,7 @@ page.addEventListener('click', e => {
   const link = e.target.closest('a[data-megadoc-toc-index]');
   if (!link || !page.contains(link)) return;
   e.preventDefault();
-  const headings = contentsHeadings(), id = link.dataset.megadocTocId, text = link.dataset.megadocTocText; let target;
-  if (id) { const matches = headings.filter(h => h.id === id); target = matches.length === 1 ? matches[0] : null; }
-  else { const matches = headings.filter(h => (h.textContent.trim() || '(Untitled heading)') === text); target = matches.length === 1 ? matches[0] : null; }
+  const target = uniqueHeading(page, link.dataset.megadocTocId, link.dataset.megadocTocText, true);
   if (!target) { toast('Headings changed or are ambiguous; update the table of contents', 'info'); return; }
   target.scrollIntoView({block:'center',behavior:'smooth'});
   if (mode !== 'viewing') { page.focus(); const r = document.createRange(); r.selectNodeContents(target); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
@@ -3511,6 +4125,8 @@ function wireTopbar() {
 
 function wirePanel() {
   $('#addRootTab').addEventListener('click', () => addTab(null));
+  $('#searchDocument').addEventListener('click', searchAllTabs);
+  $('#recentTabs').addEventListener('click', showRecentTabs);
   $('#tabSearch').addEventListener('input', e => {
     searchQuery = e.target.value;
     $('#clearSearch').classList.toggle('hidden', !searchQuery);
@@ -3554,6 +4170,15 @@ function wirePanel() {
 function wireKeyboard() {
   document.addEventListener('keydown', e => {
     const mod = e.ctrlKey || e.metaKey;
+    if (e.key === 'Tab' && $('#documentSearchInput') && !$('#modalBackdrop').classList.contains('hidden')) {
+      const first = $('#modalClose');
+      const last = $('#documentSearchResults').lastElementChild || $('#documentSearchInput');
+      if (document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+      return;
+    }
     if (mod && document.activeElement === page && getTab(state.activeTabId) && mode !== 'viewing') {
       if (!e.altKey && !e.shiftKey && (e.key === '.' || e.key === ',')) { e.preventDefault(); exec(e.key === '.' ? 'superscript' : 'subscript'); return; }
       if (e.altKey && !e.shiftKey && /^[0-6]$/.test(e.key)) { e.preventDefault(); setStyle(e.key === '0' ? 'p' : 'h' + e.key); return; }
@@ -3566,6 +4191,7 @@ function wireKeyboard() {
     if (mod && e.key === '/') { e.preventDefault(); commandPalette(); }
     if (mod && e.altKey && e.key.toLowerCase() === 'n') { e.preventDefault(); addTab(state.activeTabId); }
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveCurrentContent(); save(true); toast('Saved', 'cloud_done'); }
+    if (mod && e.altKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); searchAllTabs(); return; }
     if (mod && (e.key.toLowerCase() === 'f' || (!e.shiftKey && e.key.toLowerCase() === 'h'))) { e.preventDefault(); findInTab(); }
     if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); showPaginationPreview(); return; }
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); linkModal(); }
